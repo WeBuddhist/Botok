@@ -1,6 +1,7 @@
 from pathlib import Path
 import csv
 from collections import defaultdict
+from functools import lru_cache
 
 from ..vars import CharMarkers as c
 
@@ -38,6 +39,7 @@ transparent = [
 ]
 
 
+@lru_cache(maxsize=None)
 def get_char_category(char):
     # source for codepoints: https://jrgraphix.net/research/unicode.php
     if char in transparent:
