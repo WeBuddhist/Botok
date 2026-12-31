@@ -103,6 +103,7 @@ class TokenExpression(object):
     def __init__(self, attribexprs=[], interval=None):
         self.attribexprs = attribexprs
         self.interval = interval
+        self._tests = None
 
     @staticmethod
     def parse(s, i):
@@ -210,26 +211,25 @@ class TokenExpression(object):
             state = State(transitions=[(self, self.match, nextstate)])
             return state
 
-    def match(self, value):
-        match = False
-        for _, attribexpr in enumerate(self):
-            annottype = attribexpr.attribute
-            # if annottype == 'text': annottype = 'word'  # commented because pybo's text attribute is "text"
-            if attribexpr.operator == "!=":
-                negate = True
-            elif attribexpr.operator == "=":
-                negate = False
-            else:
+    def _compile(self):
+        """[(attribute, negate, regex match)], built once instead of for every token."""
+        tests = []
+        for attribexpr in self.attribexprs:
+            if attribexpr.operator not in OPERATORS:
                 raise Exception("Unexpected operator " + attribexpr.operator)
-
-            if len(attribexpr.valueexpr) > 1:
-                expr = re.compile("^(" + "|".join(attribexpr.valueexpr) + ")$")
+            values = attribexpr.valueexpr.values
+            if len(values) > 1:
+                expr = re.compile("^(" + "|".join(values) + ")$")
             else:
-                expr = re.compile("^" + attribexpr.valueexpr[0] + "$")
-            match = expr.match(value[annottype]) is not None
-            if negate:
-                match = not match
-            if not match:
+                expr = re.compile("^" + values[0] + "$")
+            tests.append((attribexpr.attribute, attribexpr.operator == "!=", expr.match))
+        return tests
+
+    def match(self, value):
+        if self._tests is None:
+            self._tests = self._compile()
+        for attribute, negate, matches in self._tests:
+            if (matches(value[attribute]) is not None) == negate:
                 return False
         return True
 
@@ -245,6 +245,10 @@ class Query(object):
             else:
                 tokenexpr, i = TokenExpression.parse(s, i)
                 self.tokenexprs.append(tokenexpr)
+        # without ?, +, * or {n,m} every match has the same length, so no NFA is needed
+        self._fixed_length = bool(self.tokenexprs) and not any(
+            t.interval for t in self.tokenexprs
+        )
 
     def __len__(self):
         return len(self.tokenexprs)
@@ -272,6 +276,18 @@ class Query(object):
             raise Exception(
                 "Pass a list of tokens/annotation using keyword arguments! (word,pos,lemma, or others)"
             )
+
+        if self._fixed_length and not debug:
+            exprs = self.tokenexprs
+            size = len(exprs)
+            found = []
+            for start in range(len(tokens) - size + 1):
+                for offset, expr in enumerate(exprs):
+                    if not expr.match(tokens[start + offset]):
+                        break
+                else:
+                    found.append(tokens[start : start + size])
+            return found
 
         # convert the expression into an NFA
         nfa = self.nfa()
